@@ -1,0 +1,155 @@
+name: Build Flet APK
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flet-cli
+          pip install buildozer cython
+      
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            openjdk-11-jdk \
+            openjdk-11-jdk-headless \
+            android-sdk \
+            build-essential \
+            libssl-dev \
+            libffi-dev \
+            python3-dev \
+            git \
+            wget \
+            unzip \
+            autoconf \
+            libtool \
+            pkg-config \
+            zlib1g-dev
+      
+      - name: Setup Android SDK
+        run: |
+          export ANDROID_SDK_ROOT=/opt/android-sdk
+          mkdir -p $ANDROID_SDK_ROOT
+          cd $ANDROID_SDK_ROOT
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-9123335_latest.zip
+          unzip -q commandlinetools-linux-9123335_latest.zip
+          mkdir -p cmdline-tools/latest
+          mv cmdline-tools/* cmdline-tools/latest/ 2>/dev/null || true
+          rm -rf commandlinetools-linux-9123335_latest.zip
+          export PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH" >> $GITHUB_ENV
+      
+      - name: Accept Android SDK licenses
+        run: |
+          export ANDROID_SDK_ROOT=/opt/android-sdk
+          yes | $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager --licenses || true
+      
+      - name: Install Android SDK components
+        run: |
+          export ANDROID_SDK_ROOT=/opt/android-sdk
+          $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager --update
+          $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager \
+            "platform-tools" \
+            "platforms;android-31" \
+            "platforms;android-33" \
+            "build-tools;33.0.2" \
+            "ndk;25.2.9519653" \
+            "cmake;3.22.1"
+      
+      - name: Setup Gradle
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.5-bin.zip
+          unzip -q gradle-8.5-bin.zip
+          rm gradle-8.5-bin.zip
+          echo "GRADLE_HOME=$(pwd)/gradle-8.5" >> $GITHUB_ENV
+          echo "$(pwd)/gradle-8.5/bin" >> $GITHUB_PATH
+      
+      - name: Create buildozer.spec
+        run: |
+          cat > buildozer.spec << 'EOF'
+          [app]
+          
+          title = YouTube Downloader
+          package.name = ytdownloader
+          package.domain = org.ytdownloader
+          
+          source.dir = .
+          source.include_exts = py,png,jpg,kv,atlas,json
+          
+          version = 1.0.0
+          
+          requirements = python3,kivy,pillow,requests
+          
+          orientation = portrait
+          fullscreen = 0
+          
+          android.permissions = INTERNET,WRITE_EXTERNAL_STORAGE,READ_EXTERNAL_STORAGE,MANAGE_EXTERNAL_STORAGE
+          android.api = 33
+          android.minapi = 21
+          android.ndk = 25.2.9519653
+          android.gradle_dependencies = 
+          
+          android.release_artifact = apk
+          
+          log_level = 2
+          warn_on_root = 1
+          EOF
+      
+      - name: Build APK with Buildozer
+        run: |
+          export ANDROID_SDK_ROOT=/opt/android-sdk
+          export ANDROID_HOME=/opt/android-sdk
+          export GRADLE_HOME=$(pwd)/gradle-8.5
+          buildozer android debug
+        timeout-minutes: 120
+        continue-on-error: true
+      
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: youtube-downloader-apk
+          path: bin/*.apk
+          retention-days: 30
+      
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v1
+        with:
+          files: bin/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Print Build Status
+        if: always()
+        run: |
+          echo "=== Build Status ==="
+          if [ -f bin/*.apk ]; then
+            echo "✅ APK Built Successfully!"
+            ls -lh bin/*.apk
+          else
+            echo "⚠️ APK Build may have failed - check logs above"
+          fi
